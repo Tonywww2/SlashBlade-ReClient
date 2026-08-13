@@ -1,0 +1,32 @@
+# Gradle, Stonecutter, and Loom
+.gradle/
+.stonecutter/
+**/build/
+versions/*/src/
+
+# Minecraft and Forge run output
+run/
+runs/
+logs/
+crash-reports/
+*.log
+hs_err_pid*.log
+replay_pid*.log
+
+# IDE metadata
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+bin/
+out/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local investigation checkout
+/refs/

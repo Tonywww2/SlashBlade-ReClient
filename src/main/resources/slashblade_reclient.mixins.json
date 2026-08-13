@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.tonywww.slashbladereclient.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "slashblade_reclient.refmap.json",
+  "mixins": [],
+  "client": [
+    "client.MinecraftInputMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

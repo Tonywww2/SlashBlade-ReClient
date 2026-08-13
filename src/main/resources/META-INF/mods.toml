@@ -1,0 +1,35 @@
+modLoader = "javafml"
+loaderVersion = "[47,)"
+license = "${license}"
+
+[[mixins]]
+config = "slashblade_reclient.mixins.json"
+
+[[mods]]
+modId = "${id}"
+version = "${version}"
+displayName = "${name}"
+authors = "${authors}"
+displayTest = "IGNORE_ALL_VERSION"
+description = '''${description}'''
+
+[[dependencies.${id}]]
+modId = "forge"
+mandatory = true
+versionRange = "[47.4.0,48)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.${id}]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1]"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.${id}]]
+modId = "slashblade"
+mandatory = true
+versionRange = "[1.9.65]"
+ordering = "AFTER"
+side = "CLIENT"
