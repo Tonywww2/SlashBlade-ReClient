@@ -12,11 +12,13 @@ import com.tonywww.slashbladereclient.net.InputMessage;
 import com.tonywww.slashbladereclient.net.RateMessage;
 import com.tonywww.slashbladereclient.net.ReClientNetwork;
 import com.tonywww.slashbladereclient.net.ResultMessage;
+import com.tonywww.slashbladereclient.net.SlashMessage;
 import com.tonywww.slashbladereclient.net.SyncMessage;
 import mods.flammpfeil.slashblade.capability.inputstate.CapabilityInputState;
 import mods.flammpfeil.slashblade.capability.inputstate.IInputState;
 import mods.flammpfeil.slashblade.capability.slashblade.ISlashBladeState;
 import mods.flammpfeil.slashblade.client.SlashBladeKeyMappings;
+import mods.flammpfeil.slashblade.entity.EntitySlashEffect;
 import mods.flammpfeil.slashblade.event.BladeMotionEvent;
 import mods.flammpfeil.slashblade.network.LeftClickComboMessage;
 import mods.flammpfeil.slashblade.network.NetworkManager;
@@ -30,10 +32,13 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import org.jetbrains.annotations.Nullable;
@@ -50,12 +55,17 @@ import java.util.List;
 public final class ClientSession extends ActionClock {
     private static final ClientSession INSTANCE = new ClientSession();
     /** Landing and the like is noticed in ticks of its own on each side, so such states may begin this far apart. */
-    private static final int START_TOLERANCE_MS = 150;
+    static final int START_TOLERANCE_MS = 150;
     private static final int IDLE_BEAT_MS = 1000;
     private static final int MAX_PENDING = 64;
+    private static final int MAX_STEPS = 16;
     private static final byte NONE = -1;
+    private static final int NOT_YET = Integer.MIN_VALUE;
 
     private record KeyEvent(KeyMapping key, boolean down, long nanos) {
+    }
+
+    private record Step(int seq, ClientSlashes.State state) {
     }
 
     /** An input the server may still disagree with. */
@@ -80,6 +90,7 @@ public final class ClientSession extends ActionClock {
     private final ArrayDeque<KeyEvent> moved = new ArrayDeque<>();
     private final ArrayDeque<Pending> pending = new ArrayDeque<>();
     private final CommandSnapshot commands = new CommandSnapshot();
+    private final ClientSlashes slashes = new ClientSlashes();
 
     /** Set when joining; the hooks and the config decide it. */
     private boolean enabled;
@@ -96,14 +107,18 @@ public final class ClientSession extends ActionClock {
     private boolean exact;
     private int looking;
     private boolean redirecting;
+    /** SlashBlade plays its tick of the motion right now, and in it a list of things planned for certain ticks. */
+    private boolean inMotion;
+    private boolean inTimeLine;
+    /** The client tick in which the current state was played for the first time. */
+    private int firstTick = NOT_YET;
     private boolean inHoldTick;
     private int changes;
     private long retryTimeout;
-    /** The current state came from landing or holding, not from an input or a timeout: the server finds that out too. */
-    private boolean followUp;
-    /** The state before the current one. */
-    private ResourceLocation previous = ComboStateRegistry.NONE.getId();
-    private long previousStart;
+    /** The latest combo states of the blade in hand, each with the last input before it. */
+    private final ArrayDeque<Step> steps = new ArrayDeque<>();
+    /** The input whose consequences are worked out again during a correction; negative otherwise. */
+    private int correcting = -1;
 
     // The input being executed.
     private byte kind = NONE;
@@ -147,7 +162,8 @@ public final class ClientSession extends ActionClock {
         this.enabled = HookStatus.ok() && ReClientConfig.ENABLED.get();
         if (this.enabled && ReClientNetwork.isPresent(connection)) {
             ClientClock.reset();
-            ReClientNetwork.sendToServer(new HelloMessage(ClientClock.now(), 0, 0));
+            ReClientNetwork.sendToServer(new HelloMessage(ClientClock.now(), 0, 0,
+                    HookStatus.slashes() && ReClientConfig.PREDICT_SLASHES.get()));
         } else if (this.enabled) {
             SlashBladeReClient.LOGGER.info("This server does not have the mod: reduced mode");
         }
@@ -158,6 +174,7 @@ public final class ClientSession extends ActionClock {
         this.linked = true;
         this.minArtHoldTicks = message.minArtHoldTicks();
         this.bufferMs = message.inputBufferMs();
+        this.slashes.enabled = message.slashes();
         this.now = this.lastReport = ClientClock.now();
         bind();
     }
@@ -172,11 +189,13 @@ public final class ClientSession extends ActionClock {
         this.linked = this.enabled = false;
         this.moved.clear();
         this.pending.clear();
-        this.commands.useDown = this.commands.attackDown = this.commands.specialDown = this.commands.summonDown = false;
+        this.commands.reset();
         this.kind = NONE;
         this.sent = this.foreign = this.exact = false;
         this.looking = 0;
         this.reportedRunning = false;
+        this.steps.clear();
+        this.slashes.clear();
     }
 
     /** The player holds a blade and this mod handles its keys. */
@@ -197,6 +216,9 @@ public final class ClientSession extends ActionClock {
             return exactElapsed();
         }
         long shown = this.ticks - this.startTick + 1L;
+        if (this.inMotion && this.looking == 0) {
+            shown = this.inTimeLine ? shown - 1 : Math.max(1, this.ticks - this.firstTick);
+        }
         if (this.looking == 0 && inCombo()) {
             // Only this clock may let a state time out; other callers see the last tick before that.
             ComboState combo = lookup(this.state.getComboSeq());
@@ -215,6 +237,9 @@ public final class ClientSession extends ActionClock {
     @Override
     public void restart() {
         super.restart();
+        noteStep();
+        this.slashes.newState();
+        this.firstTick = NOT_YET;
         this.changes++;
         this.retryTimeout = 0;
         this.startTick = this.shownAfterTimeout >= 0 ? this.ticks + 1 - this.shownAfterTimeout : this.ticks;
@@ -222,13 +247,27 @@ public final class ClientSession extends ActionClock {
 
     @Override
     public void beforeChange() {
-        this.previous = combo();
-        this.previousStart = this.start;
+        if (this.steps.isEmpty() || !this.steps.getLast().state.combo().equals(combo())) {
+            // Landing puts some states into the next one without a word.
+            noteStep();
+        }
+        this.slashes.enter();
+    }
+
+    private void noteStep() {
+        int seq = this.correcting >= 0 ? this.correcting : this.kind != NONE && !this.sent ? this.seq + 1 : this.seq;
+        Step last = this.steps.peekLast();
+        if (last != null && last.seq == seq && last.state.combo().equals(combo())) {
+            this.steps.removeLast();
+        } else if (this.steps.size() >= MAX_STEPS) {
+            this.steps.removeFirst();
+        }
+        this.steps.add(new Step(seq, new ClientSlashes.State(combo(), this.start)));
     }
 
     @Override
     public void afterChange() {
-        this.followUp = this.kind == NONE && this.shownAfterTimeout < 0;
+        this.slashes.leave();
     }
 
     @Override
@@ -239,10 +278,65 @@ public final class ClientSession extends ActionClock {
     @Override
     protected void bladeChanged(@Nullable ISlashBladeState held) {
         super.bladeChanged(held);
+        this.slashes.newState();
         this.startTick = this.ticks - (int) Math.min(exactElapsed(), 100_000);
-        this.followUp = false;
+        this.firstTick = this.startTick + 1;
+        this.steps.clear();
         this.pending.clear();
         this.retryTimeout = 0;
+    }
+
+    // Slashes and sounds of the motion ---------------------------------------
+
+    /**
+     * What the motion does in every tick, above all moving the player, counts 1, 1, 2, 3 as in a single player game of
+     * SlashBlade: there the server's answer repeats the first tick. A dash pushes for as many ticks as this says.
+     */
+    public void beforeMotion() {
+        this.slashes.enter();
+        this.inMotion = timing();
+        if (this.firstTick == NOT_YET) {
+            this.firstTick = this.ticks;
+        }
+    }
+
+    public void afterMotion() {
+        this.slashes.leave();
+        this.slashes.caughtUp();
+        this.inMotion = false;
+    }
+
+    public void onTimeLine(boolean on) {
+        this.inTimeLine = on;
+    }
+
+    /** The server has no such first tick, so slashes and sounds in it belong to the next one. */
+    private boolean isExtraTick() {
+        return this.inMotion && !this.inTimeLine && this.slashes.isTick() && this.ticks == this.firstTick;
+    }
+
+    /** SlashBlade gets to a slash of the player's motion, which it leaves to the server. */
+    public void slash(float roll, int color, Vec3 offset, boolean mute, boolean critical) {
+        if (timing() && !isExtraTick()) {
+            this.slashes.slash(this.mc.player, new ClientSlashes.State(combo(), this.start), roll, color, offset, mute, critical);
+        }
+    }
+
+    public void onSlash(SlashMessage message) {
+        this.slashes.onServerSlash(message);
+    }
+
+    public boolean isKnown(EntitySlashEffect slash) {
+        return this.slashes.isKnown(slash);
+    }
+
+    /** The same for a sound. Returns true when it was played. */
+    public boolean sound(double x, double y, double z, SoundEvent sound, SoundSource source, float volume, float pitch) {
+        return timing() && !isExtraTick() && this.slashes.sound(this.mc.level, new Vec3(x, y, z), sound, source, volume, pitch);
+    }
+
+    public boolean isKnown(SoundEvent sound, Vec3 place) {
+        return this.slashes.isKnown(sound, place);
     }
 
     // Keys ----------------------------------------------------------------
@@ -302,6 +396,8 @@ public final class ClientSession extends ActionClock {
     }
 
     private void frame(LocalPlayer player) {
+        this.slashes.onFrame();
+        this.inMotion = this.inTimeLine = false;
         boolean blade = bind();
         long time = ClientClock.now();
         runKeys(player, blade, time);
@@ -340,12 +436,11 @@ public final class ClientSession extends ActionClock {
             if (event.down && playing) {
                 attack(player, time);
             }
+        } else if (event.key == SlashBladeKeyMappings.KEY_SPECIAL_MOVE) {
+            this.commands.specialPressed |= event.down && playing;
         } else if (playing || !event.down) {
-            // Dodge and summoned swords: SlashBlade samples these keys once per tick and misses short presses.
-            if (timing()) {
-                // They can start an action on the server by themselves, so it gets the current time first.
-                beat(time, active());
-            }
+            // Summoned swords: SlashBlade samples this key once per tick and misses short presses.
+            beatIfTiming(time);
             this.commands.flush(player);
         }
     }
@@ -485,7 +580,6 @@ public final class ClientSession extends ActionClock {
         }
         this.kind = kind;
         this.sent = false;
-        this.followUp = false;
         this.cooling = isCooling(player);
         this.changesBefore = this.changes;
     }
@@ -521,7 +615,6 @@ public final class ClientSession extends ActionClock {
             this.baseAge = 0;
             this.kind = packetKind;
             this.sent = false;
-            this.followUp = false;
             this.cooling = isCooling(this.mc.player);
         }
         if (this.kind == packetKind) {
@@ -591,6 +684,7 @@ public final class ClientSession extends ActionClock {
                 this.early = ignored ? this.kind : NONE;
                 this.earlyTime = this.earlyChecked = this.inputTime;
             }
+            noteStep();
             if (this.kind != InputMessage.PRESS || !this.cooling) {
                 this.pending.add(new Pending(this.seq, this.kind, this.inputTime, this.inputCommands.clone(), this.releasedTicks));
             }
@@ -708,7 +802,8 @@ public final class ClientSession extends ActionClock {
     private void report(long time) {
         boolean running = active();
         if (running) {
-            long tick = Math.max(inCombo() ? lastTick(this.start, time) : 0, holding() ? lastTick(this.holdStart, time) : 0);
+            long tick = Math.max(inCombo() ? lastTick(this.start, time) : 0,
+                    holding() ? lastTick(this.holdStart + FIRST_HOLD_TICK_MS, time) : 0);
             if (tick <= this.lastReport && this.reportedRunning) {
                 return;
             }
@@ -716,6 +811,13 @@ public final class ClientSession extends ActionClock {
             return;
         }
         beat(time, running);
+    }
+
+    /** Before a key that can start an action on the server by itself: that one begins at the current time. */
+    private void beatIfTiming(long time) {
+        if (timing()) {
+            beat(time, active());
+        }
     }
 
     private void beat(long time, boolean running) {
@@ -740,53 +842,78 @@ public final class ClientSession extends ActionClock {
             this.pending.poll();
         }
         ResourceLocation combo = ReClientNetwork.comboName(message.combo());
-        boolean sameCombo = combo.equals(combo());
-        if (this.pending.isEmpty()) {
-            if (sameCombo && holding() == message.holding()
-                    && (!inCombo() || Math.abs(this.start - message.start()) <= START_TOLERANCE_MS)) {
-                this.start = message.start();
-                return;
-            }
-            if (this.followUp && combo.equals(this.previous) && Math.abs(this.previousStart - message.start()) <= START_TOLERANCE_MS) {
-                // The client is already one step further on the same path; the server reports that step next.
+        if (!this.pending.isEmpty() || holding() == message.holding()) {
+            if (isSame(combo, message.start(), combo(), this.start)) {
+                Step last = this.steps.peekLast();
+                if (this.pending.isEmpty() || last == null || last.seq <= message.seq()) {
+                    this.start = message.start();
+                    return;
+                }
+            } else if (this.steps.stream().anyMatch(step -> step.seq == message.seq()
+                    && isSame(combo, message.start(), step.state.combo(), step.state.start()))) {
+                // The server only gets to where the client has been. It will come along the same way.
                 return;
             }
         }
         adopt(player, combo, message);
     }
 
+    /** The same state. Both sides may have noticed its beginning in different ticks. */
+    private static boolean isSame(ResourceLocation combo, long start, ResourceLocation other, long otherStart) {
+        return combo.equals(other)
+                && (combo.equals(ComboStateRegistry.NONE.getId()) || Math.abs(start - otherStart) <= START_TOLERANCE_MS);
+    }
+
     private void adopt(LocalPlayer player, ResourceLocation combo, SyncMessage message) {
         ResourceLocation shown = combo();
         long shownStart = this.start;
+        int shownTick = this.startTick;
+        int playedTick = this.firstTick;
+        int processed = player.getPersistentData().getInt(ComboState.LAST_PROCESSED_TICK_KEY);
         long time = Math.max(this.now, ClientClock.now());
         List<Pending> replay = new ArrayList<>(this.pending);
+        this.steps.clear();
         this.exact = true;
         try {
+            this.correcting = message.seq();
             place(player, combo, message.start());
             for (Pending input : replay) {
                 expire(player, input.time);
                 this.now = input.time;
+                this.correcting = input.seq;
                 replay(player, input);
+                noteStep();
             }
             expire(player, time);
             this.now = time;
         } finally {
             this.exact = false;
+            this.correcting = -1;
         }
         if (replay.isEmpty()) {
             syncHold(player, message.holding());
         }
-        this.followUp = false;
         long at = this.start;
         ResourceLocation result = combo();
-        int age = (int) Math.min(100_000, Math.max(0, (this.now - at) / TICK_MS));
-        if (!result.equals(shown) || inCombo() && Math.abs(at - shownStart) > START_TOLERANCE_MS) {
-            // Shows the corrected action from where it is by now.
+        int age = 0;
+        if (isSame(result, at, shown, shownStart)) {
+            // Nothing the player would see. The motion goes on where it is.
+            this.startTick = shownTick;
+            this.firstTick = playedTick;
+            player.getPersistentData().putInt(ComboState.LAST_PROCESSED_TICK_KEY, processed);
+        } else {
+            if (!replay.isEmpty() && at >= replay.get(0).time) {
+                // The player's own move has been running since the click.
+                age = (int) Math.min(100_000, Math.max(0, (this.now - at) / TICK_MS));
+            }
+            // A move the server made begins here and now, together with the slashes it sends and the dash it may contain.
             MinecraftForge.EVENT_BUS.post(new BladeMotionEvent(player, result, player.level().getGameTime() - age));
             this.state.setComboSeq(result);
             this.start = at;
+            noteStep();
+            this.startTick = this.ticks - age;
         }
-        this.startTick = this.ticks - age;
+        this.slashes.corrected(this.steps.stream().map(Step::state).toList(), age > 0);
         this.retryTimeout = 0;
         this.lastReport = Math.min(this.lastReport, this.now - TICK_MS);
     }
@@ -797,6 +924,7 @@ public final class ClientSession extends ActionClock {
         this.state.setLastActionTime(player.level().getGameTime());
         player.getPersistentData().remove(ComboState.LAST_PROCESSED_TICK_KEY);
         this.start = start;
+        noteStep();
     }
 
     private void expire(LocalPlayer player, long to) {
@@ -870,7 +998,10 @@ public final class ClientSession extends ActionClock {
                 bind();
             }
         } else {
-            this.commands.onTickEnd(event);
+            if (this.commands.specialPressed) {
+                beatIfTiming(ClientClock.now());
+            }
+            this.commands.onTickEnd(event, managing() ? this.mc.player : null);
         }
     }
 

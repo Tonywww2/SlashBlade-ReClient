@@ -1,20 +1,28 @@
 package com.tonywww.reclient_testbed.client;
 
 import com.tonywww.reclient_testbed.JsonLog;
+import mods.flammpfeil.slashblade.SlashBlade;
+import mods.flammpfeil.slashblade.entity.EntitySlashEffect;
 import mods.flammpfeil.slashblade.event.BladeMotionEvent;
 import mods.flammpfeil.slashblade.item.ItemSlashBlade;
 import mods.flammpfeil.slashblade.network.MotionBroadcastMessage;
+import mods.flammpfeil.slashblade.registry.ComboStateRegistry;
+import mods.flammpfeil.slashblade.registry.combo.ComboState;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ReceivingLevelScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.registries.ForgeRegistries;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -29,6 +37,8 @@ public final class ClientProbe {
     private static int frames;
     private static double countedSince;
     private static int clientTick;
+    /** {@code -Dtestbed.frames=true}: records what every single frame shows, a few thousand lines per minute. */
+    private static final boolean FRAMES = Boolean.getBoolean("testbed.frames");
 
     // Client frame hitches: every stallEvery ms (randomised) one frame takes stallMs longer.
     private static volatile double stallEvery;
@@ -182,12 +192,56 @@ public final class ClientProbe {
         }
     }
 
+    /** How far into which move the blade is drawn in this frame, with the arithmetic of SlashBlade's LayerSlashBlade. */
+    @SubscribeEvent
+    public static void onFrameDrawn(TickEvent.RenderTickEvent event) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (!FRAMES || !started || event.phase != TickEvent.Phase.START || player == null) {
+            return;
+        }
+        player.getMainHandItem().getCapability(ItemSlashBlade.BLADESTATE).ifPresent(state -> {
+            Map.Entry<Integer, ResourceLocation> pose = state.peekCurrentComboStateTicks(player);
+            log().log("cdraw", "combo", pose.getValue(), "ms", 50.0 * Math.max(0, pose.getKey() - 1 + event.renderTickTime));
+        });
+    }
+
+    /** Slashes and projectiles that reach the client. Those a mod keeps out of the world are marked. */
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public static void onEntity(EntityJoinLevelEvent event) {
+        if (FRAMES && started && event.getLevel().isClientSide()) {
+            ResourceLocation type = ForgeRegistries.ENTITY_TYPES.getKey(event.getEntity().getType());
+            if (type != null && type.getNamespace().equals(SlashBlade.MODID)) {
+                log().log("cspawn", "type", type, "id", event.getEntity().getId(), "hidden", event.isCanceled());
+            }
+        }
+    }
+
+    /** SlashBlade plays one tick of the move that is running, with the count it goes by. */
+    public static void moveTick(ComboState combo, LivingEntity user) {
+        if (FRAMES && started && user instanceof LocalPlayer) {
+            log().log("cact", "n", clientTick, "combo", ComboStateRegistry.REGISTRY.get().getKey(combo), "el", ComboState.getElapsed(user),
+                    "x", user.getX(), "y", user.getY(), "z", user.getZ(), "vy", user.getDeltaMovement().y, "vz", user.getDeltaMovement().z,
+                    "ground", user.onGround());
+        }
+    }
+
+    public static void sound(String sound) {
+        if (FRAMES && started) {
+            log().log("csound", "sound", sound);
+        }
+    }
+
     /** What the client ends a trial with; the server logs the same as {@code sstate}. */
     static void logState() {
         Minecraft.getInstance().submit(() -> {
             LocalPlayer player = Minecraft.getInstance().player;
             if (player != null) {
-                log().log("cstate", "combo", heldCombo(), "using", player.isUsingItem(), "slot", player.getInventory().selected);
+                int slashes = 0;
+                for (Entity entity : player.clientLevel.entitiesForRendering()) {
+                    slashes += entity instanceof EntitySlashEffect ? 1 : 0;
+                }
+                log().log("cstate", "combo", heldCombo(), "using", player.isUsingItem(), "slot", player.getInventory().selected,
+                        "slashes", slashes);
             }
         }).join();
     }

@@ -11,6 +11,8 @@
     "MouseHandlerInvoker",
     "MinecraftMixin",
     "MultiPlayerGameModeMixin",
+    "ClientLevelMixin",
+    "ComboStateMixin",
     "ClientPacketListenerMixin",
     "UseEchoMixin",
     "GameRendererMixin"

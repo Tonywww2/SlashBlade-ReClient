@@ -7,11 +7,15 @@
   "refmap": "slashblade_reclient.refmap.json",
   "mixins": [
     "ComboStateMixin",
+    "FallHandlerMixin",
     "LivingEntityInvoker",
     "LivingEntityMixin",
-    "SlashBladeStateMixin"
+    "SlashBladeStateMixin",
+    "SlashMixin",
+    "SlashSoundMixin"
   ],
   "client": [
+    "client.ClientLevelMixin",
     "client.ClientPacketListenerMixin",
     "client.KeyMappingMixin",
     "client.LeftClickInputHandlerMixin",
@@ -19,7 +23,8 @@
     "client.MinecraftInvoker",
     "client.MinecraftMixin",
     "client.MotionBroadcastMessageMixin",
-    "client.MultiPlayerGameModeMixin"
+    "client.MultiPlayerGameModeMixin",
+    "client.TimeLineTickActionMixin"
   ],
   "injectors": {
     "defaultRequire": 0

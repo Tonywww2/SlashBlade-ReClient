@@ -23,8 +23,19 @@ public abstract class ComboStateMixin {
             if (session != null && session.onBladeTick(self)) {
                 ci.cancel();
             }
-        } else if (user instanceof Player player && player.isLocalPlayer() && ClientSession.get().onBladeTick(self)) {
-            ci.cancel();
+        } else if (user instanceof Player player && player.isLocalPlayer()) {
+            if (ClientSession.get().onBladeTick(self)) {
+                ci.cancel();
+            } else {
+                ClientSession.get().beforeMotion();
+            }
+        }
+    }
+
+    @Inject(method = "tickAction", at = @At("RETURN"))
+    private void reclient$played(LivingEntity user, CallbackInfo ci) {
+        if (user instanceof Player player && player.isLocalPlayer()) {
+            ClientSession.get().afterMotion();
         }
     }
 }

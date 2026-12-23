@@ -12,6 +12,7 @@ import net.minecraft.client.Options;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.EnumSet;
 
@@ -31,13 +32,32 @@ final class CommandSnapshot {
     boolean attackDown;
     boolean specialDown;
     boolean summonDown;
+    /** The dodge key went down since the last client tick, perhaps only for a moment. */
+    boolean specialPressed;
+    /** What the server knows about the dodge key. */
+    private boolean specialKnown;
 
-    void onTickEnd(TickEvent.ClientTickEvent event) {
+    void reset() {
+        this.useDown = this.attackDown = this.specialDown = this.summonDown = this.specialPressed = this.specialKnown = false;
+    }
+
+    /**
+     * SlashBlade reports the keys right after this. The dodge key has to wait for it: the server moves the player for a
+     * dodge, and a position the client sends before the server's next tick takes that back. After the position of a tick
+     * there is time for that. Only a press that is already over has to be reported here, SlashBlade would not see it.
+     */
+    void onTickEnd(TickEvent.ClientTickEvent event, @Nullable LocalPlayer player) {
         this.lastTick = event;
         Options options = Minecraft.getInstance().options;
         for (int i = 0; i < MOVES.length; i++) {
             this.ticked[i] = key(options, i).isDown();
         }
+        if (this.specialPressed && !this.specialDown && player != null) {
+            this.specialKnown = true;
+            flush(player);
+        }
+        this.specialKnown = this.specialDown;
+        this.specialPressed = false;
     }
 
     private static KeyMapping key(Options options, int i) {
@@ -72,7 +92,7 @@ final class CommandSnapshot {
                 commands.add(MOVES[i]);
             }
         }
-        if (this.specialDown) {
+        if (this.specialKnown) {
             commands.add(InputCommand.SPRINT);
         }
         if (this.useDown) {

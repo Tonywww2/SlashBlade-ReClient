@@ -6,6 +6,7 @@ import com.tonywww.slashbladereclient.HookStatus;
 import com.tonywww.slashbladereclient.net.InputMessage;
 import com.tonywww.slashbladereclient.net.ReClientNetwork;
 import com.tonywww.slashbladereclient.net.ResultMessage;
+import com.tonywww.slashbladereclient.net.SlashMessage;
 import com.tonywww.slashbladereclient.server.ServerSession;
 import com.tonywww.slashbladereclient.server.ServerSessions;
 import io.netty.channel.ChannelHandlerContext;
@@ -14,23 +15,38 @@ import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ReferenceCountUtil;
 import mods.flammpfeil.slashblade.SlashBlade;
+import mods.flammpfeil.slashblade.capability.inputstate.CapabilityInputState;
+import mods.flammpfeil.slashblade.capability.slashblade.ISlashBladeState;
+import mods.flammpfeil.slashblade.event.handler.FallHandler;
+import mods.flammpfeil.slashblade.event.handler.InputCommandEvent;
 import mods.flammpfeil.slashblade.item.ItemSlashBlade;
 import mods.flammpfeil.slashblade.registry.ComboStateRegistry;
+import mods.flammpfeil.slashblade.util.AttackManager;
+import mods.flammpfeil.slashblade.util.InputCommand;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.Connection;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
@@ -43,10 +59,20 @@ public final class SessionGameTests {
     private SessionGameTests() {
     }
 
-    /** Nobody reads what the server sends. */
+    /** Nobody reads what the server sends, except which slashes it announces. */
     private static final class Discard extends ChannelOutboundHandlerAdapter {
+        /** Position of the message in ReClientNetwork. */
+        private static final int SLASH = 6;
+        final List<SlashMessage> slashes = new ArrayList<>();
+
         @Override
         public void write(ChannelHandlerContext context, Object message, ChannelPromise promise) {
+            if (message instanceof ClientboundCustomPayloadPacket packet && packet.getIdentifier().getNamespace().equals("slashblade_reclient")) {
+                FriendlyByteBuf data = packet.getData();
+                if (data.readUnsignedByte() == SLASH) {
+                    this.slashes.add(new SlashMessage(data.readVarInt(), data.readVarInt(), data.readVarLong(), data.readVarInt(), data.readFloat()));
+                }
+            }
             ReferenceCountUtil.release(message);
             promise.setSuccess();
         }
@@ -57,13 +83,14 @@ public final class SessionGameTests {
         final GameTestHelper helper;
         final ServerPlayer player;
         final ServerSession session;
+        final Discard sent = new Discard();
         int seq;
 
         Client(GameTestHelper helper, long time) {
             this.helper = helper;
             var server = helper.getLevel().getServer();
             Connection connection = new Connection(PacketFlow.SERVERBOUND);
-            new EmbeddedChannel(new Discard(), connection);
+            new EmbeddedChannel(this.sent, connection);
             this.player = new ServerPlayer(server, helper.getLevel(), new GameProfile(UUID.randomUUID(), "client" + System.nanoTime() % 100000));
             server.getPlayerList().placeNewPlayer(connection, this.player);
             this.player.moveTo(helper.absolutePos(BlockPos.ZERO), 0, 0);
@@ -74,7 +101,21 @@ public final class SessionGameTests {
             this.player.getInventory().selected = 0;
             this.player.getInventory().setItem(0, blade);
             this.session = ServerSessions.open(this.player);
-            this.session.begin(time, System.nanoTime());
+            this.session.begin(time, System.nanoTime(), true);
+        }
+
+        /** On the ground, with room behind. Returns the place. */
+        Vec3 stand() {
+            // The structure block of the test is the first piece of the floor.
+            BlockPos feet = this.helper.absolutePos(BlockPos.ZERO).above();
+            for (int i = 1; i <= 4; i++) {
+                this.helper.getLevel().setBlockAndUpdate(feet.offset(0, -1, -i), Blocks.STONE.defaultBlockState());
+            }
+            this.player.connection.handleAcceptTeleportPacket(new ServerboundAcceptTeleportationPacket(1));
+            this.player.moveTo(Vec3.atBottomCenterOf(feet));
+            this.player.connection.tick();
+            this.player.setOnGround(true);
+            return this.player.position();
         }
 
         void press(long time) {
@@ -109,14 +150,30 @@ public final class SessionGameTests {
             }
         }
 
+        ISlashBladeState blade() {
+            return this.player.getMainHandItem().getCapability(ItemSlashBlade.BLADESTATE).orElseThrow(IllegalStateException::new);
+        }
+
         ResourceLocation combo() {
-            return this.player.getMainHandItem().getCapability(ItemSlashBlade.BLADESTATE).orElseThrow(IllegalStateException::new).getComboSeq();
+            return blade().getComboSeq();
         }
 
         void expect(String when, String combo) {
             if (!combo().equals(new ResourceLocation("slashblade", combo))) {
                 this.helper.fail(when + ": expected " + combo + ", got " + combo().getPath() + " (time " + this.session.now()
                         + ", " + this.session.stats.ticks + " blade ticks, " + this.session.stats.steps + " steps)");
+            }
+        }
+
+        /** What the server has announced since the last call: combo state, its start and the number of the slash. */
+        void expectSlashes(String when, String... expected) {
+            List<String> announced = new ArrayList<>();
+            for (SlashMessage slash : this.sent.slashes) {
+                announced.add(ReClientNetwork.comboName(slash.combo()).getPath() + "@" + slash.start() + "#" + slash.index() + ":" + (int) slash.roll());
+            }
+            this.sent.slashes.clear();
+            if (!announced.equals(List.of(expected))) {
+                this.helper.fail(when + ": expected " + List.of(expected) + ", got " + announced);
             }
         }
 
@@ -245,6 +302,7 @@ public final class SessionGameTests {
             c.player.connection.handleUseItem(new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, c.seq));
             c.result(1235);
             c.expect("second click", "combo_a2");
+            c.expectSlashes("both clicks", "combo_a1@1010#0:-10", "combo_a2@1235#0:170");
             c.release(1293);
             c.press(1448);
             c.expect("third click", "combo_a3");
@@ -253,6 +311,82 @@ public final class SessionGameTests {
             }
             c.done();
         });
+    }
+
+    /** The client shows the slashes of the motion by itself. It has to be able to tell which ones the server means. */
+    @GameTest(template = EMPTY)
+    public static void slashesOfTheMotionAreAnnounced(GameTestHelper helper) {
+        Client c = new Client(helper, 1000);
+        c.press(1010);
+        c.release(1064);
+        c.press(1240);
+        c.release(1300);
+        c.expectSlashes("two clicks", "combo_a1@1010#0:-10", "combo_a2@1240#0:170");
+        c.press(1448);
+        c.release(1510);
+        // No server tick passes in between: where the player is now fits the time that is reported.
+        c.session.onBeat(1540, true, System.nanoTime());
+        c.expectSlashes("before the first slash of the third click");
+        c.session.onBeat(1560, true, System.nanoTime());
+        AttackManager.doSlash(c.player, 45);
+        c.expectSlashes("the first slash, and one that is not part of the motion", "combo_a3@1448#0:-61");
+        c.session.onBeat(1760, true, System.nanoTime());
+        c.expectSlashes("the second slash", "combo_a3@1448#1:138");
+        c.done();
+    }
+
+    /** A dodge moves the player here first. The position the client sent before it knew must not take that back. */
+    @GameTest(template = EMPTY)
+    public static void aDodgeIsNoWrongMove(GameTestHelper helper) {
+        Client c = new Client(helper, 1000);
+        Vec3 place = c.stand();
+        c.player.getCapability(CapabilityInputState.INPUT_STATE).ifPresent(state -> InputCommandEvent.onInputChange(c.player, state,
+                EnumSet.noneOf(InputCommand.class), EnumSet.of(InputCommand.BACK, InputCommand.SPRINT)));
+        if (c.player.position().distanceTo(place) < 2) {
+            helper.fail("there was no dodge: " + place + " -> " + c.player.position());
+        }
+        c.player.connection.handleMovePlayer(new ServerboundMovePlayerPacket.Pos(place.x, place.y, place.z, true));
+        if (c.player.position().distanceTo(place) > 0.01 || !c.player.onGround()) {
+            helper.fail("the client was not believed: " + c.player.position() + ", on ground " + c.player.onGround());
+        }
+        c.press(1010);
+        c.expect("click right after the dodge", "combo_a1");
+        c.done();
+    }
+
+    /** This Slash Art pushes the player back, on both sides. Only the client's word counts for the place. */
+    @GameTest(template = EMPTY)
+    public static void aPushLeavesThePlaceToTheClient(GameTestHelper helper) {
+        Client c = new Client(helper, 1000);
+        Vec3 place = c.stand();
+        c.press(1010);
+        c.release(1010 + 820);
+        c.expect("after the release", "judgement_cut");
+        for (int i = 1; i <= 4; i++) {
+            c.session.onBeat(1830 + 50 * i, true, System.nanoTime());
+        }
+        if (!c.player.position().equals(place) || !c.player.onGround()) {
+            helper.fail("moved to " + c.player.position() + " from " + place + ", on ground " + c.player.onGround());
+        }
+        c.done();
+    }
+
+    /** The server starts an aerial move. The client has not heard of it yet, and says that it is on the ground. */
+    @GameTest(template = EMPTY)
+    public static void standingIsNoLanding(GameTestHelper helper) {
+        Client c = new Client(helper, 1000);
+        c.press(1010);
+        c.release(1064);
+        c.blade().updateComboSeq(c.player, ComboStateRegistry.RISING_STAR.getId());
+        FallHandler.resetState(c.player);
+        c.expect("before the take-off", "rising_star");
+        Vec3 ground = c.player.position();
+        c.player.setPos(ground.add(0, 1, 0));
+        c.session.onBeat(1200, true, System.nanoTime());
+        c.player.setPos(ground);
+        FallHandler.resetState(c.player);
+        c.expect("after the landing", "rising_star_end");
+        c.done();
     }
 
     /** For the client the blade was still cooling down, so its click did nothing. */

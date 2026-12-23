@@ -8,6 +8,7 @@ public final class ReClientConfig {
 
     public static final ForgeConfigSpec.BooleanValue ENABLED;
     public static final ForgeConfigSpec.BooleanValue PREDICT_SLASH_ARTS;
+    public static final ForgeConfigSpec.BooleanValue PREDICT_SLASHES;
 
     public static final ForgeConfigSpec.BooleanValue ACCEPT_CLIENTS;
     public static final ForgeConfigSpec.BooleanValue REAL_TIME;
@@ -23,6 +24,9 @@ public final class ReClientConfig {
                 .define("enabled", true);
         PREDICT_SLASH_ARTS = b.comment("Start the Slash Art animation at once instead of waiting for the server.")
                 .define("predictSlashArts", true);
+        PREDICT_SLASHES = b.comment("Show slashes and play their sounds together with the blade instead of one round trip later.",
+                        "Damage still comes from the server. A change counts from the next time you join.")
+                .define("predictSlashes", true);
         b.pop();
         b.push("server");
         ACCEPT_CLIENTS = b.comment("Use the key times clients report. Off: clients only get the improved click handling.")

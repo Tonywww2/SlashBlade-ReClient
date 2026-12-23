@@ -14,6 +14,9 @@
 | `tools/analyze.py` | 汇总日志，并和“应得”结果对比 |
 | `tools/compare.py` | 对比两次运行里拔刀剑实际放出的每一刀，用来确认低延迟下和原版等价 |
 | `tools/timeline.py` | 按时间列出一组输入期间两边发生的事，用来查问题 |
+| `tools/make_frame_plan.py` | 生成看画面的计划：刀光和音效，或者（`--moves`）带位移的招式和闪避 |
+| `tools/frames.py` | 逐帧看画面：按键后多久刀开始动，动作有没有跳，刀光在动作的哪一刻出现，每道刀光是否恰好出现一次 |
+| `tools/moves.py` | 每一招把玩家带出多远、多高，最后落在哪一招 |
 | `tools/run_dedicated.py` | 在专用服务端上跑 `src/reclient` 里的服务端用例 |
 
 “应得”结果：把拔刀剑自己的规则直接用在按键的真实时刻上。招式时长从运行中的注册表读取，不是写死的。
@@ -55,6 +58,7 @@ python3 tools/analyze.py results/a
 | `lan` | 0 | 20 |
 | `ping60` | 30 ± 3 ms | 20 |
 | `ping120_j20` | 60 ± 20 ms | 20 |
+| `ping244` | 122 ± 2 ms | 20 |
 | `ping200_j60` | 100 ± 60 ms | 20 |
 | `tps10`、`tps5` | 0 | 10、5 |
 | `tps_spike` | 0 | 20，平均每 1.5 秒卡 450 ms |
@@ -98,6 +102,23 @@ python3 tools/analyze.py results/a
 | `sa` / `sa_ideal` | 实际触发的 SA / 应得 |
 | `session` | ReClient 自己的计数：`corrected` 是被服务端改掉的输入，`pushed` 是服务端主动改的招式（每组输入开始前的重置也算一次），`nanos` − `nativeNanos` 是本模组自己的耗时 |
 | `same_end` | `robust`、`air` 里结束时两边状态一致的组数 |
+
+## 画面和位移
+
+招式出对了，画面和距离仍可能不对：刀光可能晚一个往返，冲刺可能只冲一半。改过出招时机后，这两项也要测。
+
+```
+python3 tools/make_frame_plan.py results/f                # 刀光、音效
+python3 tools/make_frame_plan.py results/m --moves        # 冲刺、跳起、闪避
+python3 tools/run_matrix.py results/f/on.json results/f/out --solo "--player-jvm=-Dtestbed.frames=true"
+python3 tools/frames.py results/f/out
+python3 tools/run_matrix.py results/m/on.json results/m/out --solo "--player-jvm=-Dtestbed.frames=true"
+python3 tools/moves.py results/m/out
+```
+
+- 同一次启动里先跑接管，再关掉接管跑一遍作对照（日志名字前面带 `2-`）。加 `--only-on` 只跑接管。
+- 对照要看 0 延迟的那一组：高延迟下，原版会因为服务端回包重播动作，多冲一次。
+- `moves.py` 后面加招式名，会列出每个 tick 的位置和计数。
 
 ## 整合包里测试
 

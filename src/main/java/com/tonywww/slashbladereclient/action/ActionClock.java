@@ -20,6 +20,11 @@ import java.util.Arrays;
  */
 public abstract class ActionClock {
     public static final int TICK_MS = 50;
+    /**
+     * When the held item gets its first tick. Without lag a server does that 0 to 50 ms after the click, this is the mean.
+     * It must not coincide with a tick of the motion that starts with the same click: a dash would be past its target.
+     */
+    protected static final int FIRST_HOLD_TICK_MS = TICK_MS / 2;
     protected static final long NEVER = Long.MAX_VALUE;
 
     @Nullable
@@ -30,7 +35,7 @@ public abstract class ActionClock {
     protected long start;
     /** When the button that is held now went down; negative while nothing is held. */
     protected long holdStart = -1;
-    /** Whole hold ticks already played. */
+    /** Hold ticks already played. */
     protected int holdTicks;
     /** Hotbar slot of {@link #state}: the same blade type in another slot is another blade. */
     private int slot = -1;
@@ -207,9 +212,10 @@ public abstract class ActionClock {
     }
 
     protected final long nextHoldTick() {
-        return holding() ? this.holdStart + (this.holdTicks + 1L) * TICK_MS : NEVER;
+        return holding() ? this.holdStart + FIRST_HOLD_TICK_MS + (long) this.holdTicks * TICK_MS : NEVER;
     }
 
+    /** How long the button is held, in whole ticks. This decides about Slash Arts, not the number of ticks played. */
     protected final int holdTicksAt(long time) {
         return holding() ? (int) Math.max(0, (time - this.holdStart) / TICK_MS) : 0;
     }

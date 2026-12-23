@@ -7,14 +7,18 @@ import com.tonywww.slashbladereclient.net.InputMessage;
 import com.tonywww.slashbladereclient.net.RateMessage;
 import com.tonywww.slashbladereclient.net.ReClientNetwork;
 import com.tonywww.slashbladereclient.net.ResultMessage;
+import com.tonywww.slashbladereclient.net.SlashMessage;
 import com.tonywww.slashbladereclient.net.SyncMessage;
 import mods.flammpfeil.slashblade.capability.slashblade.ISlashBladeState;
+import mods.flammpfeil.slashblade.entity.EntitySlashEffect;
 import mods.flammpfeil.slashblade.registry.ComboStateRegistry;
 import mods.flammpfeil.slashblade.registry.combo.ComboState;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
@@ -67,6 +71,18 @@ public final class ServerSession extends ActionClock {
     private boolean idlePress;
     /** Counts combo changes, to notice one that happened inside a call. */
     private int changes;
+    /** Height at which the server started an aerial move by itself, until the client is seen to follow; NaN otherwise. */
+    private double takeOff = Double.NaN;
+
+    /** The client shows slashes by itself and has to hear which of them these are. */
+    private boolean announcing;
+    /** Nested calls that play the motion. A slash made outside of them is not part of it. */
+    private int playing;
+    /** Nested calls that make a slash: other mods add slashes of their own to one. */
+    private int slashing;
+    /** Slashes the current combo state has made, and the number of the one being made. */
+    private int slashes;
+    private int slash;
 
     public final Stats stats = new Stats();
 
@@ -116,6 +132,8 @@ public final class ServerSession extends ActionClock {
     @Override
     public void restart() {
         super.restart();
+        this.takeOff = Double.NaN;
+        this.slashes = 0;
         this.done = 0;
         this.changes++;
         this.startIsLoose = this.phase == Phase.IDLE || this.phase == Phase.STEP && !this.resolving;
@@ -132,6 +150,7 @@ public final class ServerSession extends ActionClock {
     @Override
     protected void bladeChanged(@Nullable ISlashBladeState held) {
         super.bladeChanged(held);
+        this.slashes = 0;
         ComboState combo = held == null ? null : lookup(held.getComboSeq());
         // Ticks that passed in the inventory are not played again, except that a state which is over has to end.
         this.done = combo == null ? 0 : Math.min(exactElapsed(), timeoutTick(combo) - 1L);
@@ -163,8 +182,9 @@ public final class ServerSession extends ActionClock {
     }
 
     /** First message of a session: whatever the client calls "now" becomes the origin. */
-    public void begin(long time, long arrivalNanos) {
+    public void begin(long time, long arrivalNanos, boolean announcing) {
         unbind();
+        this.announcing = announcing;
         this.horizon = this.now = this.lastTime = time;
         this.lastArrivalNanos = arrivalNanos;
         this.credit = ReClientConfig.TIME_CREDIT_MS.get();
@@ -191,7 +211,7 @@ public final class ServerSession extends ActionClock {
         }
         // After a long silence the timeline has gone on without the client. What was played stays, but the inputs that
         // arrive late are judged at the times they were made.
-        advance(Math.min(time, reported));
+        advanceBetweenTicks(Math.min(time, reported));
         time = this.now = Math.min(this.now, reported);
         this.phase = Phase.INPUT;
         if (this.startIsLoose && inCombo() && ReClientNetwork.comboId(combo()) == message.combo()) {
@@ -253,6 +273,7 @@ public final class ServerSession extends ActionClock {
     }
 
     public void onBeat(long time, boolean running, long arrivalNanos) {
+        long begin = System.nanoTime();
         confirm(time, arrivalNanos);
         this.overdue = -1;
         this.idlePress = false;
@@ -260,8 +281,15 @@ public final class ServerSession extends ActionClock {
             this.phase = Phase.IDLE;
             this.pushPending = true;
         }
+        waitsForTakeOff();
         // A client that reports nothing running while an action runs here cannot time it.
         this.serverDriven = !running && active();
+        if (!this.serverDriven && bind() && active()) {
+            // At once, not in the next server tick: until then a dash can carry the player past what this tick should hit.
+            advanceBetweenTicks(this.horizon);
+            push();
+        }
+        this.stats.nanos += System.nanoTime() - begin;
     }
 
     public boolean refusesUse() {
@@ -285,6 +313,7 @@ public final class ServerSession extends ActionClock {
             catchUp();
             this.serverDriven = true;
         }
+        this.playing++;
     }
 
     @Override
@@ -292,7 +321,45 @@ public final class ServerSession extends ActionClock {
         // Timeouts happen on both sides by themselves. Everything else that is not an input is news for the client.
         if (this.phase == Phase.IDLE || this.phase == Phase.STEP && !this.resolving) {
             this.pushPending = true;
+            ComboState combo = lookup(combo());
+            if (combo != null && combo.isAerial()) {
+                this.takeOff = this.player.getY();
+            }
         }
+        this.playing--;
+    }
+
+    /**
+     * The client is still standing on the ground, because it has not heard yet that it is in an aerial move now. What it
+     * reports until then is no landing, and must not end that move.
+     */
+    public boolean waitsForTakeOff() {
+        if (Math.abs(this.player.getY() - this.takeOff) > 0.1) {
+            this.takeOff = Double.NaN;
+        }
+        return !Double.isNaN(this.takeOff);
+    }
+
+    // Slashes ---------------------------------------------------------------
+
+    public void beforeSlash() {
+        if (this.slashing++ == 0) {
+            this.slash = this.playing > 0 ? this.slashes++ : -1;
+        }
+    }
+
+    /** The slash exists and is about to enter the world. */
+    public void onSlash(EntitySlashEffect entity) {
+        if (this.announcing && this.slashing == 1 && this.slash >= 0) {
+            // An input that was split by a long outage began when it was made, see onResult.
+            long start = this.overdue >= 0 && this.start > this.overdue ? this.overdue : this.start;
+            ReClientNetwork.sendTo(this.player, new SlashMessage(entity.getId(), ReClientNetwork.comboId(combo()), start,
+                    this.slash, entity.getRotationRoll()));
+        }
+    }
+
+    public void afterSlash() {
+        this.slashing--;
     }
 
     /** What the client's clock shows on a packet that arrives now. An idle client reports once per second. */
@@ -311,11 +378,13 @@ public final class ServerSession extends ActionClock {
         if (this.phase == Phase.STEP) {
             return false;
         }
+        this.playing = this.slashing = 0;
         long begin = System.nanoTime();
         // A stalled server must not look like a silent client, so one server tick counts for 100 ms at most.
         double passed = Math.min(100.0, (begin - this.lastTickNanos) / 1.0e6);
         this.lastTickNanos = begin;
         this.stats.ticks++;
+        waitsForTakeOff();
         if (!bind() || !active() || lookup(combo()) != called) {
             return false;
         }
@@ -346,6 +415,11 @@ public final class ServerSession extends ActionClock {
         if (this.phase == Phase.IDLE && holding() && !this.player.isUsingItem()) {
             holdWasEnded();
         }
+        push();
+    }
+
+    /** Tells the client about changes it could not foresee. */
+    private void push() {
         if (this.pushPending && this.phase == Phase.IDLE) {
             this.pushPending = false;
             if (bind()) {
@@ -359,6 +433,21 @@ public final class ServerSession extends ActionClock {
     public boolean ownsHold() {
         return this.phase != Phase.STEP && holding() && this.state != null
                 && ActionClock.heldBlade(this.player) == this.state && this.player.getUseItem() == this.player.getMainHandItem();
+    }
+
+    /**
+     * Some moves push the player here as well, although the client does the moving. After its own tick vanilla puts the
+     * player back for that reason; without it the client's next position would count as a wrong move.
+     */
+    private void advanceBetweenTicks(long to) {
+        Level level = this.player.level();
+        Vec3 place = this.player.position();
+        boolean onGround = this.player.onGround();
+        advance(to);
+        if (!this.player.position().equals(place) && this.player.level() == level) {
+            this.player.absMoveTo(place.x, place.y, place.z);
+            this.player.setOnGround(onGround);
+        }
     }
 
     private void advance(long to) {
@@ -422,6 +511,8 @@ public final class ServerSession extends ActionClock {
         if (combo == null) {
             combo = ComboStateRegistry.NONE.get();
         }
+        this.playing++;
         combo.tickAction(this.player);
+        this.playing--;
     }
 }

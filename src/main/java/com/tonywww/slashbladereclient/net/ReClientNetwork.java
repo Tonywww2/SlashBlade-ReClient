@@ -43,9 +43,10 @@ public final class ReClientNetwork {
                             if (!HookStatus.ok() || !ReClientConfig.ACCEPT_CLIENTS.get() || ServerSessions.get(player) != null) {
                                 return;
                             }
-                            ServerSessions.open(player).begin(m.time(), arrival);
+                            boolean slashes = m.slashes() && HookStatus.slashes();
+                            ServerSessions.open(player).begin(m.time(), arrival, slashes);
                             sendTo(player, new HelloMessage(m.time(), ReClientConfig.MIN_ART_HOLD_TICKS.get(),
-                                    ReClientConfig.INPUT_BUFFER_MS.get()));
+                                    ReClientConfig.INPUT_BUFFER_MS.get(), slashes));
                             sendTo(player, new RateMessage(TickRate.percent()));
                         });
                     } else {
@@ -60,9 +61,13 @@ public final class ReClientNetwork {
                 .encoder(SyncMessage::encode).decoder(SyncMessage::decode)
                 .consumerNetworkThread((SyncMessage m, Supplier<NetworkEvent.Context> c) -> onClient(c, () -> ClientSession.get().onSync(m)))
                 .add();
-        CHANNEL.messageBuilder(RateMessage.class, id, NetworkDirection.PLAY_TO_CLIENT)
+        CHANNEL.messageBuilder(RateMessage.class, id++, NetworkDirection.PLAY_TO_CLIENT)
                 .encoder(RateMessage::encode).decoder(RateMessage::decode)
                 .consumerNetworkThread((RateMessage m, Supplier<NetworkEvent.Context> c) -> onClient(c, () -> ClientSession.get().onRate(m)))
+                .add();
+        CHANNEL.messageBuilder(SlashMessage.class, id, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(SlashMessage::encode).decoder(SlashMessage::decode)
+                .consumerNetworkThread((SlashMessage m, Supplier<NetworkEvent.Context> c) -> onClient(c, () -> ClientSession.get().onSlash(m)))
                 .add();
     }
 

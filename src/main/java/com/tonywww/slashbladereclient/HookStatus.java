@@ -18,8 +18,14 @@ import java.util.TreeSet;
  * class without a caller; that is found here while the class loads, and input then stays with SlashBlade.
  */
 public final class HookStatus implements IMixinConfigPlugin {
+    /** Without these only slashes and their sounds come from the server again, one round trip late. */
+    private static final Set<String> SLASH_MIXINS = Set.of("SlashMixin", "SlashSoundMixin", "ClientLevelMixin",
+            "TimeLineTickActionMixin");
+
     private static final Set<String> BROKEN = new TreeSet<>();
+    private static final Set<String> BROKEN_SLASHES = new TreeSet<>();
     private static boolean reported;
+    private static boolean slashesReported;
 
     public static boolean ok() {
         if (BROKEN.isEmpty()) {
@@ -28,6 +34,17 @@ public final class HookStatus implements IMixinConfigPlugin {
         if (!reported) {
             reported = true;
             SlashBladeReClient.LOGGER.error("Input takeover is off, these hooks could not be applied: {}", BROKEN);
+        }
+        return false;
+    }
+
+    public static boolean slashes() {
+        if (BROKEN_SLASHES.isEmpty()) {
+            return true;
+        }
+        if (!slashesReported) {
+            slashesReported = true;
+            SlashBladeReClient.LOGGER.error("Slashes wait for the server, these hooks could not be applied: {}", BROKEN_SLASHES);
         }
         return false;
     }
@@ -48,8 +65,9 @@ public final class HookStatus implements IMixinConfigPlugin {
                 }
             }
         }
+        Set<String> broken = SLASH_MIXINS.contains(mixin.substring(mixin.lastIndexOf('.') + 1)) ? BROKEN_SLASHES : BROKEN;
         for (String handler : handlers) {
-            BROKEN.add(target + "." + handler.substring(handler.indexOf("$reclient$") + 1));
+            broken.add(target + "." + handler.substring(handler.indexOf("$reclient$") + 1));
         }
     }
 
