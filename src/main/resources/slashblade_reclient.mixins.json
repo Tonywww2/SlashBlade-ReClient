@@ -2,13 +2,26 @@
   "required": true,
   "minVersion": "0.8",
   "package": "com.tonywww.slashbladereclient.mixin",
+  "plugin": "com.tonywww.slashbladereclient.HookStatus",
   "compatibilityLevel": "JAVA_17",
   "refmap": "slashblade_reclient.refmap.json",
-  "mixins": [],
+  "mixins": [
+    "ComboStateMixin",
+    "LivingEntityInvoker",
+    "LivingEntityMixin",
+    "SlashBladeStateMixin"
+  ],
   "client": [
-    "client.MinecraftInputMixin"
+    "client.ClientPacketListenerMixin",
+    "client.KeyMappingMixin",
+    "client.LeftClickInputHandlerMixin",
+    "client.LocalPlayerMixin",
+    "client.MinecraftInvoker",
+    "client.MinecraftMixin",
+    "client.MotionBroadcastMessageMixin",
+    "client.MultiPlayerGameModeMixin"
   ],
   "injectors": {
-    "defaultRequire": 1
+    "defaultRequire": 0
   }
 }

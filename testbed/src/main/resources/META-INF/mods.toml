@@ -1,0 +1,20 @@
+modLoader = "javafml"
+loaderVersion = "[47,)"
+license = "All Rights Reserved"
+
+[[mixins]]
+config = "reclient_testbed.mixins.json"
+
+[[mods]]
+modId = "reclient_testbed"
+version = "0.1.0"
+displayName = "ReClient Testbed"
+displayTest = "IGNORE_ALL_VERSION"
+description = '''Scripted input, TPS throttle and two-sided logs for SlashBlade input tests. Not for play.'''
+
+[[dependencies.reclient_testbed]]
+modId = "slashblade"
+mandatory = true
+versionRange = "[1.9.66,)"
+ordering = "AFTER"
+side = "BOTH"

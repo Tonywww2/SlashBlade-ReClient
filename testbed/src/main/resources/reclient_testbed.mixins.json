@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.tonywww.reclient_testbed.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "reclient_testbed.refmap.json",
+  "mixins": [
+    "ServerGamePacketListenerImplMixin"
+  ],
+  "client": [
+    "MouseHandlerInvoker",
+    "MinecraftMixin",
+    "MultiPlayerGameModeMixin",
+    "ClientPacketListenerMixin",
+    "UseEchoMixin",
+    "GameRendererMixin"
+  ],
+  "injectors": { "defaultRequire": 0 }
+}

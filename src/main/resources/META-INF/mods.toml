@@ -18,18 +18,18 @@ modId = "forge"
 mandatory = true
 versionRange = "[47.4.0,48)"
 ordering = "NONE"
-side = "CLIENT"
+side = "BOTH"
 
 [[dependencies.${id}]]
 modId = "minecraft"
 mandatory = true
 versionRange = "[1.20.1]"
 ordering = "NONE"
-side = "CLIENT"
+side = "BOTH"
 
 [[dependencies.${id}]]
 modId = "slashblade"
 mandatory = true
-versionRange = "[1.9.65]"
+versionRange = "[1.9.68]"
 ordering = "AFTER"
-side = "CLIENT"
+side = "BOTH"
